@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<config>
+    <fieldset name="danalock" label="COM_RENTALOTPLUS_DANALOCK_CONFIG_FIELDSET"
+              addfieldprefix="Joomla\Component\RentalotplusDanalock\Administrator\Field">
+
+        <field
+            name="danalock_email"
+            type="text"
+            label="COM_RENTALOTPLUS_DANALOCK_EMAIL"
+            description="COM_RENTALOTPLUS_DANALOCK_EMAIL_DESC"
+            required="true"
+        />
+
+        <field
+            name="danalock_password"
+            type="DanalockPassword"
+            label="COM_RENTALOTPLUS_DANALOCK_PASSWORD"
+            description="COM_RENTALOTPLUS_DANALOCK_PASSWORD_DESC"
+            autocomplete="new-password"
+        />
+
+        <field
+            name="danalock_device"
+            type="text"
+            label="COM_RENTALOTPLUS_DANALOCK_DEVICE"
+            description="COM_RENTALOTPLUS_DANALOCK_DEVICE_DESC"
+            hint="z.B. 06:cd:42:45:44:ff"
+            required="true"
+        />
+
+        <field
+            name="default_checkin_time"
+            type="text"
+            label="COM_RENTALOTPLUS_DANALOCK_DEFAULT_CHECKIN"
+            description="COM_RENTALOTPLUS_DANALOCK_DEFAULT_CHECKIN_DESC"
+            default="16:00"
+        />
+
+        <field
+            name="default_checkout_time"
+            type="text"
+            label="COM_RENTALOTPLUS_DANALOCK_DEFAULT_CHECKOUT"
+            description="COM_RENTALOTPLUS_DANALOCK_DEFAULT_CHECKOUT_DESC"
+            default="10:00"
+        />
+
+        <field
+            name="unit_mapping"
+            type="textarea"
+            label="COM_RENTALOTPLUS_DANALOCK_UNIT_MAPPING"
+            description="COM_RENTALOTPLUS_DANALOCK_UNIT_MAPPING_DESC"
+            hint="1:06:cd:42:45:44:ff"
+            rows="4"
+        />
+
+    </fieldset>
+
+    <fieldset name="debug" label="COM_RENTALOTPLUS_DANALOCK_CONFIG_DEBUG_FIELDSET">
+
+        <field
+            name="debug_enabled"
+            type="radio"
+            label="COM_RENTALOTPLUS_DANALOCK_DEBUG_ENABLED"
+            description="COM_RENTALOTPLUS_DANALOCK_DEBUG_ENABLED_DESC"
+            default="0"
+            layout="joomla.form.field.radio.switcher"
+        >
+            <option value="0">JNO</option>
+            <option value="1">JYES</option>
+        </field>
+
+        <field
+            name="debug_max_entries"
+            type="number"
+            label="COM_RENTALOTPLUS_DANALOCK_DEBUG_MAX"
+            description="COM_RENTALOTPLUS_DANALOCK_DEBUG_MAX_DESC"
+            default="50"
+            min="10"
+            max="500"
+        />
+
+    </fieldset>
+
+    <fieldset name="permissions" label="JCONFIG_PERMISSIONS_LABEL" description="JCONFIG_PERMISSIONS_DESC">
+        <field
+            name="rules"
+            type="rules"
+            label="JCONFIG_PERMISSIONS_LABEL"
+            filter="rules"
+            validate="rules"
+            component="com_rentalotplus_danalock"
+            section="component"
+        />
+    </fieldset>
+</config>
