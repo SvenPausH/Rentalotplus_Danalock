@@ -423,12 +423,14 @@ class DanalockHelper
                 [(string) $identifier],
                 'Zeitregeln abfragen: Slot ' . $identifier . ($attempt > 1 ? ' (Versuch ' . $attempt . ')' : '')
             );
-            $busy = ($raw['result']['result']['bridge_server_status_text'] ?? '') === 'BridgeBusy';
+            // Antwort der Poll-Abfrage: {"id", "status", "result": {...}}
+            $busy = ($raw['result']['bridge_server_status_text']
+                     ?? $raw['result']['result']['bridge_server_status_text'] ?? '') === 'BridgeBusy';
             if (!$busy) break;
             sleep(3);
         }
 
-        $rules = $raw['result']['result']['rules'] ?? null;
+        $rules = $raw['result']['rules'] ?? $raw['result']['result']['rules'] ?? null;
 
         return [
             'success' => true,

@@ -491,23 +491,27 @@ window.dlLoadRules = function() {
     next();
 };
 
-// Zeitregel lesbar machen. Das genaue Antwortformat ist noch nicht bekannt –
-// bekannte Felder werden angezeigt, sonst die Regel als JSON.
+// Zeitregel lesbar machen. Antwortformat des Schlosses:
+// {handle, from: {date_time: {year, month, day_of_month, hour, minute}, weekday, hour, minute}, to: {…}}
 function fmtRule(r) {
-    var start = r.start || r.start_time || r.from || r.valid_from;
-    var end   = r.end   || r.end_time   || r.to   || r.valid_to;
-    if (start || end) {
-        return '<span class="badge bg-warning text-dark">⏱ zeitbasiert</span> <small>' +
-               esc(fmtRuleTime(start)) + ' – ' + esc(fmtRuleTime(end)) + '</small>';
+    var from = ruleDate(r.from), to = ruleDate(r.to);
+    if (!from || !to) {
+        return '<span class="badge bg-warning text-dark">⏱ zeitbasiert</span> <small class="font-monospace">' + esc(JSON.stringify(r)) + '</small>';
     }
-    return '<span class="badge bg-warning text-dark">⏱ zeitbasiert</span> <small class="font-monospace">' + esc(JSON.stringify(r)) + '</small>';
+    var now = new Date(), badge;
+    if (to < now)        badge = '<span class="badge bg-secondary" title="Zeitfenster vorbei – PIN öffnet nicht mehr">⌛ abgelaufen</span>';
+    else if (from > now) badge = '<span class="badge bg-warning text-dark" title="Zeitfenster beginnt erst">⏱ ab</span>';
+    else                 badge = '<span class="badge bg-success" title="Zeitfenster läuft gerade">⏱ gültig</span>';
+    return badge + ' <small>' + fmtDt(from) + ' – ' + fmtDt(to) + '</small>';
 }
-// "2026 6 13 15:46 DISABLED 00:00" → "13.06.2026 15:46"
-function fmtRuleTime(t) {
-    if (typeof t !== 'string') return t ? JSON.stringify(t) : '?';
-    var m = t.match(/^(\d{4}) (\d{1,2}) (\d{1,2}) (\d{1,2}:\d{2})/);
-    if (!m) return t;
-    return ('0' + m[3]).slice(-2) + '.' + ('0' + m[2]).slice(-2) + '.' + m[1] + ' ' + m[4];
+function ruleDate(p) {
+    var d = p && p.date_time;
+    if (!d || !d.year) return null;
+    return new Date(d.year, d.month - 1, d.day_of_month, d.hour || 0, d.minute || 0);
+}
+function fmtDt(d) {
+    function z(n) { return ('0' + n).slice(-2); }
+    return z(d.getDate()) + '.' + z(d.getMonth() + 1) + '.' + d.getFullYear() + ' ' + z(d.getHours()) + ':' + z(d.getMinutes());
 }
 
 // ── Schloss-Status ───────────────────────────────────────────────────
