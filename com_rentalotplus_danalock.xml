@@ -33,4 +33,8 @@
         </sql>
     </uninstall>
 
+    <updateservers>
+        <server type="extension" priority="1" name="Rentalot Plus Danalock">https://github.com/SvenPausH/Rentalotplus_Danalock/releases/latest/download/updates.xml</server>
+    </updateservers>
+
 </extension>

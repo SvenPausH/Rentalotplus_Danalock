@@ -67,6 +67,33 @@ jobs:
           zip -r "$ZIP" $FILES -x '*.DS_Store' -x '*Thumbs.db'
           unzip -l "$ZIP"
 
+      - name: Build the update XML for the Joomla update server
+        if: github.ref_type == 'tag'
+        run: |
+          # Joomla reads this file from .../releases/latest/download/updates.xml (see <updateservers> in the manifest)
+          VERSION="${{ steps.get_version.outputs.version }}"
+          ZIP="${NAME}_${{ steps.get_version.outputs.version }}.zip"
+          SHA=$(sha512sum "$ZIP" | cut -d' ' -f1)
+          cat > updates.xml <<XML
+          <?xml version="1.0" encoding="utf-8"?>
+          <updates>
+            <update>
+              <name>Rentalot Plus Danalock</name>
+              <element>com_rentalotplus_danalock</element>
+              <type>component</type>
+              <version>${VERSION}</version>
+              <infourl title="Rentalot Plus Danalock v${VERSION}">https://github.com/${GITHUB_REPOSITORY}/releases/tag/v${VERSION}</infourl>
+              <downloads>
+                <downloadurl type="full" format="zip">https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${ZIP}</downloadurl>
+              </downloads>
+              <sha512>${SHA}</sha512>
+              <tags><tag>stable</tag></tags>
+              <targetplatform name="joomla" version="(5|6)\..*"/>
+            </update>
+          </updates>
+          XML
+          cat updates.xml
+
       - name: Build release notes from the commit messages
         if: github.ref_type == 'tag'
         run: |
@@ -93,7 +120,9 @@ jobs:
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.NAME }}_${{ steps.get_version.outputs.version }}.zip
+          files: |
+            ${{ env.NAME }}_${{ steps.get_version.outputs.version }}.zip
+            updates.xml
           body_path: release_notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
