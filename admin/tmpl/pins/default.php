@@ -82,11 +82,11 @@ $rpMenu = !empty($this->rpSidebar);
         <div class="d-flex gap-2">
           <button class="btn btn-sm btn-outline-primary" onclick="dlLoadSlots()">↻ Vom Schloss laden</button>
           <button class="btn btn-sm btn-outline-secondary" id="dl-rules-btn" onclick="dlLoadRules()" disabled
-                  title="Fragt für jeden aktiven Slot die Zeitregeln am Schloss ab">⏱ Gültigkeit lesen</button>
+                  title="Fragt für jeden aktiven Slot nacheinander die Zeitregeln am Schloss ab">⏱ Gültigkeit lesen</button>
         </div>
       </div>
       <p class="text-muted small">Liest den aktuellen Stand direkt vom Schloss – dauert ca. 10 Sekunden.
-        „Gültigkeit lesen“ fragt zusätzlich die Zeitregeln der aktiven Slots ab (ca. 10–20 Sekunden).</p>
+        „Gültigkeit lesen“ fragt die Zeitregeln der aktiven Slots nacheinander ab (ca. 8 Sekunden pro Slot, jederzeit abbrechbar).</p>
       <div id="dl-sload" style="display:none" class="text-center py-4 text-muted">
         <div class="spinner-border text-primary mb-2"></div><br>Wird geladen…
       </div>
@@ -442,27 +442,39 @@ if (data.success) { dlAlert(data.message ? ('Slot ' + slot + ': ' + data.message
 };
 
 // ── Gültigkeit (Zeitregeln) der aktiven Slots lesen ──────────────────
+// Die Bridge kann nur einen Befehl gleichzeitig ausführen – daher Slot für Slot.
+var rulesRunning = false;
 window.dlLoadRules = function() {
-    var rows = document.querySelectorAll('#dl-sbody tr[data-active="1"]');
-    var ids  = [];
-    rows.forEach(function(r) { ids.push(r.getAttribute('data-slot')); });
-    if (!ids.length) { dlAlert('Keine aktiven Slots.', 'info'); return; }
-
     var btn = document.getElementById('dl-rules-btn');
-    btn.disabled = true;
-    btn.textContent = '⏱ wird gelesen…';
-    rows.forEach(function(r) { r.querySelector('.dl-valid').innerHTML = '<span class="spinner-border spinner-border-sm text-secondary"></span>'; });
+    if (rulesRunning) { rulesRunning = false; btn.textContent = '⏱ wird gestoppt…'; return; }
 
-    dlPost(AJAX('get_slot_rules'), {identifiers: ids.join(','), device: DEV}, function(data) {
-        btn.disabled = false;
-        btn.textContent = '⏱ Gültigkeit lesen';
-        if (!data.success) { dlAlert('Fehler: ' + (data.error || ''), 'danger'); return; }
-        var raw = {};
-        rows.forEach(function(r) {
-            var id   = r.getAttribute('data-slot');
-            var info = (data.slots || {})[id];
-            var cell = r.querySelector('.dl-valid');
-            raw[id] = info ? info.raw : null;
+    var rows = Array.prototype.slice.call(document.querySelectorAll('#dl-sbody tr[data-active="1"]'));
+    if (!rows.length) { dlAlert('Keine aktiven Slots.', 'info'); return; }
+
+    rulesRunning = true;
+    rows.forEach(function(r) { r.querySelector('.dl-valid').innerHTML = '<span class="text-muted">wartet…</span>'; });
+    var raw = {};
+    var i = 0;
+
+    function next() {
+        if (!rulesRunning || i >= rows.length) {
+            rulesRunning = false;
+            btn.textContent = '⏱ Gültigkeit lesen';
+            rows.forEach(function(r) {
+                var c = r.querySelector('.dl-valid');
+                if (c.textContent === 'wartet…') c.innerHTML = '<span class="text-muted">?</span>';
+            });
+            return;
+        }
+        var r    = rows[i++];
+        var id   = r.getAttribute('data-slot');
+        var cell = r.querySelector('.dl-valid');
+        btn.textContent = '⏹ Stopp (Slot ' + id + ', ' + i + '/' + rows.length + ')';
+        cell.innerHTML = '<span class="spinner-border spinner-border-sm text-secondary"></span>';
+
+        dlPost(AJAX('get_slot_rules'), {identifier: id, device: DEV}, function(data) {
+            var info = data.success ? data.slot : null;
+            raw[id] = info ? info.raw : data;
             if (!info || !info.ok) {
                 cell.innerHTML = '<span class="text-danger" title="Antwort siehe Rohdaten">⚠ unbekannt</span>';
             } else if (info.permanent) {
@@ -470,11 +482,13 @@ window.dlLoadRules = function() {
             } else {
                 cell.innerHTML = info.rules.map(fmtRule).join('<br>');
             }
+            document.getElementById('dl-sraw').textContent =
+                'get-pin-codes:\n' + JSON.stringify(rawPins, null, 2) +
+                '\n\nget-time-restriction-rules je Slot:\n' + JSON.stringify(raw, null, 2);
+            next();
         });
-        document.getElementById('dl-sraw').textContent =
-            'get-pin-codes:\n' + JSON.stringify(rawPins, null, 2) +
-            '\n\nget-time-restriction-rules je Slot:\n' + JSON.stringify(raw, null, 2);
-    });
+    }
+    next();
 };
 
 // Zeitregel lesbar machen. Das genaue Antwortformat ist noch nicht bekannt –
@@ -518,8 +532,20 @@ function dlPost(url, data, cb) {
     fetch(url, {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:body})
         .then(function(r) { return r.json(); })
         .then(cb)
-        .catch(function(e) { dlAlert('Netzwerkfehler: ' + e.message, 'danger'); });
+        .catch(function(e) {
+            // Beim Verlassen/Neuladen der Seite bricht der Browser laufende Anfragen ab
+            // ("NetworkError when attempting to fetch resource") – das ist kein Fehler.
+            // Kurz warten, damit pagehide/beforeunload sicher schon gemeldet wurde.
+            setTimeout(function() {
+                if (pageLeaving || (e && e.name === 'AbortError')) return;
+                dlAlert('Netzwerkfehler: ' + esc(e.message), 'danger');
+            }, 500);
+        });
 }
+var pageLeaving = false;
+window.addEventListener('beforeunload', function() { pageLeaving = true; });
+window.addEventListener('pagehide',     function() { pageLeaving = true; });
+window.addEventListener('pageshow',     function() { pageLeaving = false; });
 function dlAlert(msg, type) {
     var d = document.createElement('div');
     d.className = 'alert alert-' + type + ' alert-dismissible fade show';

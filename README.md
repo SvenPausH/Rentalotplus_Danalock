@@ -106,7 +106,8 @@ Zeigt Gastname und Zeiten aus der lokalen Datenbank.
 
 Gesperrte Slots sind mit „🔒 gesperrt“ markiert und haben keinen Freigeben-Button.
 
-**Gültigkeit lesen** fragt für jeden aktiven Slot die Zeitregeln am Schloss ab:
+**Gültigkeit lesen** fragt für jeden aktiven Slot nacheinander die Zeitregeln am Schloss ab
+(ca. 8 Sekunden pro Slot – die Bridge kann nur einen Befehl gleichzeitig ausführen):
 keine Regel = PIN gilt **dauerhaft**, sonst **zeitbasiert** mit Zeitfenster.
 Die Rohantworten stehen unter „Rohdaten vom Schloss“.
 

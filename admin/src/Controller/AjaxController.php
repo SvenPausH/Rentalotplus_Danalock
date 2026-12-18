@@ -86,9 +86,9 @@ case 'delete_pin':
                 ));
                 break;
             case 'get_slot_rules':
-                // nur lesend – Slots komma-getrennt, z.B. "3,4,5"
+                // nur lesend – ein Slot pro Aufruf (die Bridge kann nur einen Befehl gleichzeitig)
                 $this->sendJson($helper->getSlotRules(
-                    explode(',', $app->input->get('identifiers', '', 'string')),
+                    $app->input->getInt('identifier', 0),
                     $app->input->get('device', '', 'string')
                 ));
                 break;
