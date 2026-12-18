@@ -480,7 +480,13 @@ window.dlLoadRules = function() {
             } else if (info.permanent) {
                 cell.innerHTML = '<span class="badge bg-info text-dark">♾ dauerhaft</span>';
             } else {
-                cell.innerHTML = info.rules.map(fmtRule).join('<br>');
+                var seen = {};
+                cell.innerHTML = info.rules.map(function(rule) {
+                    var key  = JSON.stringify([rule.from, rule.to]);
+                    var html = fmtRule(rule) + (seen[key] ? ' <span class="badge bg-danger" title="Gleiche Zeitregel mehrfach im Schloss (Handle ' + esc(rule.handle) + ')">doppelt</span>' : '');
+                    seen[key] = true;
+                    return html;
+                }).join('<br>');
             }
             document.getElementById('dl-sraw').textContent =
                 'get-pin-codes:\n' + JSON.stringify(rawPins, null, 2) +
@@ -617,7 +623,7 @@ window.dlLoadLog = function() {
                 'AUTH_ERROR':'danger','EXECUTE_ERROR':'danger',
                 'AUTH_OK':'success','POLL_RESULT':'info',
                 'EXECUTE':'primary','JOB_ID':'secondary',
-                'AUTH':'secondary'
+                'AUTH':'secondary','POLL_WAIT':'warning'
             }[e.level] || 'light';
             var ctx = '';
             if (e.context) {

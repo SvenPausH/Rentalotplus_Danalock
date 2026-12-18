@@ -231,10 +231,15 @@ class DanalockHelper
                 'Zeitregeln abfragen: Slot ' . $identifier
             );
 
-            // Regeln aus der verschachtelten Antwort extrahieren
-            $rules = $result['result']['result']['rules']
-                  ?? $result['result']['rules']
-                  ?? [];
+            // Regeln aus der Antwort extrahieren ({"id", "status", "result": {"rules": [...]}})
+            $rules = $result['result']['rules']
+                  ?? $result['result']['result']['rules']
+                  ?? null;
+            if (!is_array($rules)) {
+                // Abfrage nicht gelungen – alte Regeln bleiben evtl. bestehen (siehe Debug-Log)
+                $this->dbLog('EXECUTE_ERROR', 'Zeitregeln für Slot ' . $identifier . ' konnten nicht gelesen werden – alte Regel wird nicht gelöscht', ['result' => $result]);
+                return;
+            }
 
             foreach ($rules as $rule) {
                 $handle = $rule['handle'] ?? null;
@@ -403,8 +408,6 @@ class DanalockHelper
      *
      * Die Bridge führt nur einen Befehl gleichzeitig aus (sonst "BridgeBusy"),
      * deshalb fragt die Oberfläche die Slots nacheinander ab – ein Aufruf pro Slot.
-     * Ist die Bridge noch belegt (z.B. durch die Status-Abfrage), wird kurz gewartet
-     * und der Befehl erneut gesendet.
      */
     public function getSlotRules(int $identifier, string $device = ''): array
     {
@@ -416,19 +419,11 @@ class DanalockHelper
         $token = $this->getOAuthToken();
         if (!$token) return ['success' => false, 'error' => 'Token-Fehler'];
 
-        $raw = null;
-        for ($attempt = 1; $attempt <= 3; $attempt++) {
-            $raw = $this->executeBridgeCommand(
-                $token, $device, 'afi.pin-codes.get-time-restriction-rules',
-                [(string) $identifier],
-                'Zeitregeln abfragen: Slot ' . $identifier . ($attempt > 1 ? ' (Versuch ' . $attempt . ')' : '')
-            );
-            // Antwort der Poll-Abfrage: {"id", "status", "result": {...}}
-            $busy = ($raw['result']['bridge_server_status_text']
-                     ?? $raw['result']['result']['bridge_server_status_text'] ?? '') === 'BridgeBusy';
-            if (!$busy) break;
-            sleep(3);
-        }
+        $raw = $this->executeBridgeCommand(
+            $token, $device, 'afi.pin-codes.get-time-restriction-rules',
+            [(string) $identifier],
+            'Zeitregeln abfragen: Slot ' . $identifier
+        );
 
         $rules = $raw['result']['rules'] ?? $raw['result']['result']['rules'] ?? null;
 
@@ -538,45 +533,73 @@ class DanalockHelper
         return $token;
     }
 
+    /**
+     * Sendet einen Befehl an die Bridge und holt das Ergebnis ab.
+     *
+     * - Die Bridge führt nur einen Befehl gleichzeitig aus. Antwortet sie mit "BridgeBusy",
+     *   wird nach kurzer Pause erneut gesendet (bis zu 3 Versuche).
+     * - Ist der Befehl beim Abholen noch nicht fertig ("InProgress"), wird nachgefragt,
+     *   bis er fertig ist (bis zu ca. 15 Sekunden zusätzlich).
+     *
+     * Rückgabe: Poll-Antwort {"id", "status", "result": {...}}
+     */
     private function executeBridgeCommand(string $token, string $device,
                                           string $operation, array $arguments,
                                           string $description = ''): array
     {
         $body = ['device' => $device, 'operation' => $operation];
         if (!empty($arguments)) $body['arguments'] = $arguments;
+        $headers = ['Content-Type: application/json', 'Authorization: Bearer ' . $token];
+        $label   = $description ?: $operation;
 
-        $this->dbLog('EXECUTE', $description ?: $operation, [
-            'device'    => $device,
-            'operation' => $operation,
-            'arguments' => $arguments,
-        ]);
+        $poll = null;
+        for ($attempt = 1; $attempt <= 3; $attempt++) {
+            $this->dbLog('EXECUTE', $label . ($attempt > 1 ? ' (Versuch ' . $attempt . ')' : ''), [
+                'device'    => $device,
+                'operation' => $operation,
+                'arguments' => $arguments,
+            ]);
 
-        $response = $this->httpPost(self::BRIDGE_URL, json_encode($body), [
-            'Content-Type: application/json',
-            'Authorization: Bearer ' . $token,
-        ]);
+            $response = $this->httpPost(self::BRIDGE_URL, json_encode($body), $headers);
 
-        if (!$response || !isset($response['id'])) {
-            $this->dbLog('EXECUTE_ERROR', 'Keine Job-ID erhalten', ['response' => $response]);
-            return ['error' => 'Keine Job-ID erhalten', 'raw' => $response];
+            if (!$response || !isset($response['id'])) {
+                $this->dbLog('EXECUTE_ERROR', 'Keine Job-ID erhalten', ['response' => $response]);
+                return ['error' => 'Keine Job-ID erhalten', 'raw' => $response];
+            }
+
+            $jobId = $response['id'];
+            $this->dbLog('JOB_ID', 'Job-ID erhalten, warte ' . self::POLL_WAIT . 's', ['job_id' => $jobId]);
+
+            sleep(self::POLL_WAIT);
+            $poll = $this->httpPost(self::POLL_URL, json_encode(['id' => $jobId]), $headers);
+
+            // noch nicht fertig → nachfragen
+            for ($i = 0; $i < 5 && self::jobStatus($poll) === 'inprogress'; $i++) {
+                $this->dbLog('POLL_WAIT', $label . ': noch nicht fertig, frage erneut', ['job_id' => $jobId]);
+                sleep(3);
+                $poll = $this->httpPost(self::POLL_URL, json_encode(['id' => $jobId]), $headers);
+            }
+
+            $this->dbLog('POLL_RESULT', $label, ['job_id' => $jobId, 'result' => $poll]);
+
+            if (!self::isBridgeBusy($poll)) {
+                break;
+            }
+            sleep(3);   // Bridge belegt → kurz warten, dann neu senden
         }
 
-        $jobId = $response['id'];
-        $this->dbLog('JOB_ID', 'Job-ID erhalten, warte ' . self::POLL_WAIT . 's', ['job_id' => $jobId]);
+        return $poll ?? ['error' => 'Poll-Antwort leer'];
+    }
 
-        sleep(self::POLL_WAIT);
+    private static function jobStatus(?array $poll): string
+    {
+        return strtolower((string) ($poll['status'] ?? $poll['result']['status'] ?? ''));
+    }
 
-        $poll = $this->httpPost(self::POLL_URL, json_encode(['id' => $jobId]), [
-            'Content-Type: application/json',
-            'Authorization: Bearer ' . $token,
-        ]);
-
-        $this->dbLog('POLL_RESULT', $description ?: $operation, [
-            'job_id' => $jobId,
-            'result' => $poll,
-        ]);
-
-        return $poll ?? ['error' => 'Poll-Antwort leer', 'job_id' => $jobId];
+    private static function isBridgeBusy(?array $poll): bool
+    {
+        return ($poll['result']['bridge_server_status_text']
+                ?? $poll['result']['result']['bridge_server_status_text'] ?? '') === 'BridgeBusy';
     }
 
     private function httpPost(string $url, $body, array $headers): ?array
