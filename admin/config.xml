@@ -53,6 +53,15 @@
             rows="4"
         />
 
+        <field
+            name="locked_slots"
+            type="text"
+            label="COM_RENTALOTPLUS_DANALOCK_LOCKED_SLOTS"
+            description="COM_RENTALOTPLUS_DANALOCK_LOCKED_SLOTS_DESC"
+            hint="1,2"
+            filter="string"
+        />
+
     </fieldset>
 
     <fieldset name="debug" label="COM_RENTALOTPLUS_DANALOCK_CONFIG_DEBUG_FIELDSET">

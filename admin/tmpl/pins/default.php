@@ -79,19 +79,28 @@ $rpMenu = !empty($this->rpSidebar);
     <div id="dl-tab-slots" style="display:none">
       <div class="d-flex justify-content-between align-items-center mb-3">
         <h5 class="mb-0">PIN-Slots am Schloss (1–20)</h5>
-        <button class="btn btn-sm btn-outline-primary" onclick="dlLoadSlots()">↻ Vom Schloss laden</button>
+        <div class="d-flex gap-2">
+          <button class="btn btn-sm btn-outline-primary" onclick="dlLoadSlots()">↻ Vom Schloss laden</button>
+          <button class="btn btn-sm btn-outline-secondary" id="dl-rules-btn" onclick="dlLoadRules()" disabled
+                  title="Fragt für jeden aktiven Slot die Zeitregeln am Schloss ab">⏱ Gültigkeit lesen</button>
+        </div>
       </div>
-      <p class="text-muted small">Liest den aktuellen Stand direkt vom Schloss – dauert ca. 10 Sekunden.</p>
+      <p class="text-muted small">Liest den aktuellen Stand direkt vom Schloss – dauert ca. 10 Sekunden.
+        „Gültigkeit lesen“ fragt zusätzlich die Zeitregeln der aktiven Slots ab (ca. 10–20 Sekunden).</p>
       <div id="dl-sload" style="display:none" class="text-center py-4 text-muted">
         <div class="spinner-border text-primary mb-2"></div><br>Wird geladen…
       </div>
       <div id="dl-swrap" style="display:none">
         <table class="table table-sm align-middle">
           <thead class="table-light">
-            <tr><th>Slot</th><th>Status</th><th>PIN</th><th>Gast</th><th>Check-in</th><th>Check-out</th><th class="text-end">Aktion</th></tr>
+            <tr><th>Slot</th><th>Status</th><th>PIN</th><th>Gültigkeit</th><th>Gast</th><th>Check-in</th><th>Check-out</th><th class="text-end">Aktion</th></tr>
           </thead>
           <tbody id="dl-sbody"></tbody>
         </table>
+        <details class="mt-2">
+          <summary class="text-muted small">Rohdaten vom Schloss (zum Debuggen)</summary>
+          <pre id="dl-sraw" class="bg-light border rounded p-2 mt-2" style="font-size:0.8em;max-height:400px;overflow:auto"></pre>
+        </details>
       </div>
     </div>
 
@@ -199,6 +208,9 @@ var CAN_CREATE = <?= json_encode((bool) $this->canCreate) ?>;
 var CAN_DELETE = <?= json_encode((bool) $this->canDelete) ?>;
 var bookingCache = {};
 var usedSlots = {};
+var lockedSlots = <?= json_encode($config->getLockedSlots()) ?>;   // z.B. [1,2] – eigene PIN, Reinigung
+var rawPins = null;
+function isLocked(n) { return lockedSlots.indexOf(parseInt(n)) !== -1; }
 
 // ── Tab-Umschaltung ──────────────────────────────────────────────────
 function initTabs() {
@@ -226,6 +238,7 @@ window.dlLoadBookings = function() {
 
         bookingCache = {};
         usedSlots = data.used_slots || {};  // {booking_id: slot_nummer}
+        if (data.locked_slots) lockedSlots = data.locked_slots;
         var tbody = document.getElementById('dl-bbody');
         tbody.innerHTML = '';
 
@@ -302,8 +315,9 @@ function openModal(bid) {
                 break;
             }
         }
-        sel.options[i].disabled = isTaken;
-        sel.options[i].text = slotNum + (isTaken ? ' (belegt)' : '');
+        var locked = isLocked(slotNum) && slotNum !== ownSlot;
+        sel.options[i].disabled = isTaken || locked;
+        sel.options[i].text = slotNum + (locked ? ' (gesperrt)' : isTaken ? ' (belegt)' : '');
     }
     // Eigenen Slot vorauswählen, oder ersten freien
     if (ownSlot) {
@@ -378,16 +392,25 @@ window.dlLoadSlots = function() {
         if (!data.success) { dlAlert('Fehler: ' + (data.error || ''), 'danger'); return; }
         var pins  = (data.data && data.data.result && data.data.result.pin_codes) || [];
         var dbMap = data.db_pins || {};
+        if (data.locked_slots) lockedSlots = data.locked_slots;
+        rawPins = data.data;
+        document.getElementById('dl-sraw').textContent = 'get-pin-codes:\n' + JSON.stringify(rawPins, null, 2);
         var tbody = document.getElementById('dl-sbody');
         tbody.innerHTML = '';
         pins.forEach(function(p) {
             var active = p.status === 2;
             var db     = dbMap[p.identifier] || {};
+            var locked = isLocked(p.identifier);
             var tr = document.createElement('tr');
+            tr.setAttribute('data-slot', p.identifier);
+            tr.setAttribute('data-active', active ? '1' : '0');
+            if (locked) tr.className = 'table-secondary';
             tr.innerHTML =
-                '<td><strong>Slot ' + p.identifier + '</strong></td>' +
+                '<td><strong>Slot ' + p.identifier + '</strong>' +
+                    (locked ? ' <span class="badge bg-dark" title="Optionen → Gesperrte Slots">🔒 gesperrt</span>' : '') + '</td>' +
                 '<td>' + (active ? '<span class="text-success fw-semibold">● Aktiv</span>' : '<span class="text-muted">○ Frei</span>') + '</td>' +
                 '<td>' + (active ? '<code>' + esc(p.digits) + '</code>' : '–') + '</td>' +
+                '<td class="dl-valid">' + (active ? '<span class="text-muted">?</span>' : '–') + '</td>' +
                 '<td>' + (db.guest_name ? esc(db.guest_name) : '<span class="text-muted">–</span>') + '</td>' +
                 '<td>' + (db.checkin_time  || '–') + '</td>' +
                 '<td>' + (db.checkout_time || '–') + '</td>' +
@@ -401,8 +424,9 @@ delBtn.innerHTML = '↩ Freigeben';
             delBtn.addEventListener('click', function() {
                 dlDelSlot(parseInt(this.getAttribute('data-slot')), this);
             });
-if (CAN_DELETE) tr.querySelector('td:last-child').appendChild(delBtn);
+if (CAN_DELETE && !locked) tr.querySelector('td:last-child').appendChild(delBtn);
         });
+        document.getElementById('dl-rules-btn').disabled = !pins.length;
         show('dl-swrap');
     });
 };
@@ -416,6 +440,61 @@ if (data.success) { dlAlert(data.message ? ('Slot ' + slot + ': ' + data.message
         else dlAlert('Fehler: ' + (data.error || ''), 'danger');
     });
 };
+
+// ── Gültigkeit (Zeitregeln) der aktiven Slots lesen ──────────────────
+window.dlLoadRules = function() {
+    var rows = document.querySelectorAll('#dl-sbody tr[data-active="1"]');
+    var ids  = [];
+    rows.forEach(function(r) { ids.push(r.getAttribute('data-slot')); });
+    if (!ids.length) { dlAlert('Keine aktiven Slots.', 'info'); return; }
+
+    var btn = document.getElementById('dl-rules-btn');
+    btn.disabled = true;
+    btn.textContent = '⏱ wird gelesen…';
+    rows.forEach(function(r) { r.querySelector('.dl-valid').innerHTML = '<span class="spinner-border spinner-border-sm text-secondary"></span>'; });
+
+    dlPost(AJAX('get_slot_rules'), {identifiers: ids.join(','), device: DEV}, function(data) {
+        btn.disabled = false;
+        btn.textContent = '⏱ Gültigkeit lesen';
+        if (!data.success) { dlAlert('Fehler: ' + (data.error || ''), 'danger'); return; }
+        var raw = {};
+        rows.forEach(function(r) {
+            var id   = r.getAttribute('data-slot');
+            var info = (data.slots || {})[id];
+            var cell = r.querySelector('.dl-valid');
+            raw[id] = info ? info.raw : null;
+            if (!info || !info.ok) {
+                cell.innerHTML = '<span class="text-danger" title="Antwort siehe Rohdaten">⚠ unbekannt</span>';
+            } else if (info.permanent) {
+                cell.innerHTML = '<span class="badge bg-info text-dark">♾ dauerhaft</span>';
+            } else {
+                cell.innerHTML = info.rules.map(fmtRule).join('<br>');
+            }
+        });
+        document.getElementById('dl-sraw').textContent =
+            'get-pin-codes:\n' + JSON.stringify(rawPins, null, 2) +
+            '\n\nget-time-restriction-rules je Slot:\n' + JSON.stringify(raw, null, 2);
+    });
+};
+
+// Zeitregel lesbar machen. Das genaue Antwortformat ist noch nicht bekannt –
+// bekannte Felder werden angezeigt, sonst die Regel als JSON.
+function fmtRule(r) {
+    var start = r.start || r.start_time || r.from || r.valid_from;
+    var end   = r.end   || r.end_time   || r.to   || r.valid_to;
+    if (start || end) {
+        return '<span class="badge bg-warning text-dark">⏱ zeitbasiert</span> <small>' +
+               esc(fmtRuleTime(start)) + ' – ' + esc(fmtRuleTime(end)) + '</small>';
+    }
+    return '<span class="badge bg-warning text-dark">⏱ zeitbasiert</span> <small class="font-monospace">' + esc(JSON.stringify(r)) + '</small>';
+}
+// "2026 6 13 15:46 DISABLED 00:00" → "13.06.2026 15:46"
+function fmtRuleTime(t) {
+    if (typeof t !== 'string') return t ? JSON.stringify(t) : '?';
+    var m = t.match(/^(\d{4}) (\d{1,2}) (\d{1,2}) (\d{1,2}:\d{2})/);
+    if (!m) return t;
+    return ('0' + m[3]).slice(-2) + '.' + ('0' + m[2]).slice(-2) + '.' + m[1] + ' ' + m[4];
+}
 
 // ── Schloss-Status ───────────────────────────────────────────────────
 window.dlRefreshStatus = function() {

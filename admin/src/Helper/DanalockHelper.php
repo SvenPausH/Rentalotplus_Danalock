@@ -79,7 +79,8 @@ class DanalockHelper
                 }
             }
 
-            return ['success' => true, 'bookings' => $bookings, 'used_slots' => $usedSlots];
+            return ['success' => true, 'bookings' => $bookings, 'used_slots' => $usedSlots,
+                    'locked_slots' => $this->config->getLockedSlots()];
 
         } catch (\Exception $e) {
             return ['success' => false, 'error' => $e->getMessage()];
@@ -94,6 +95,9 @@ class DanalockHelper
         }
         if (!preg_match('/^\d{4,10}$/', $pin)) {
             return ['success' => false, 'error' => 'Ungültiger PIN (4–10 Ziffern)'];
+        }
+        if ($this->config->isSlotLocked($identifier)) {
+            return ['success' => false, 'error' => 'Slot ' . $identifier . ' ist gesperrt (Optionen → Gesperrte Slots)'];
         }
 
         // In Datenbank speichern
@@ -389,7 +393,80 @@ class DanalockHelper
             }
         } catch (\Exception $e) {}
 
-        return ['success' => true, 'data' => $result, 'db_pins' => $dbPins];
+        return ['success' => true, 'data' => $result, 'db_pins' => $dbPins,
+                'locked_slots' => $this->config->getLockedSlots()];
+    }
+
+    /**
+     * Liest die Zeitregeln (time restriction rules) für mehrere Slots.
+     * Keine Regel = PIN gilt dauerhaft, mindestens eine Regel = PIN ist zeitbasiert.
+     *
+     * Damit es nicht 20 × 7 Sekunden dauert, werden alle Befehle zuerst abgeschickt
+     * und danach gemeinsam abgefragt (ein Warten statt einem pro Slot).
+     * Die Rohantworten werden mitgeliefert, damit das Antwortformat geprüft werden kann.
+     *
+     * @param int[] $identifiers
+     */
+    public function getSlotRules(array $identifiers, string $device = ''): array
+    {
+        if (empty($device)) $device = $this->config->getDefaultDevice();
+
+        $identifiers = array_values(array_unique(array_filter(
+            array_map('intval', $identifiers),
+            fn ($i) => $i >= 1 && $i <= 20
+        )));
+        if (!$identifiers) {
+            return ['success' => false, 'error' => 'Keine gültigen Slots angegeben'];
+        }
+
+        $token = $this->getOAuthToken();
+        if (!$token) return ['success' => false, 'error' => 'Token-Fehler'];
+
+        $headers = ['Content-Type: application/json', 'Authorization: Bearer ' . $token];
+
+        // 1. Alle Befehle abschicken
+        $jobs = [];
+        foreach ($identifiers as $id) {
+            $body = ['device' => $device, 'operation' => 'afi.pin-codes.get-time-restriction-rules',
+                     'arguments' => [(string) $id]];
+            $response = $this->httpPost(self::BRIDGE_URL, json_encode($body), $headers);
+            $jobs[$id] = $response['id'] ?? null;
+            $this->dbLog('EXECUTE', 'Zeitregeln abfragen (Batch): Slot ' . $id,
+                         ['device' => $device, 'job_id' => $jobs[$id], 'response' => $jobs[$id] ? null : $response]);
+        }
+
+        // 2. Einmal warten, dann alle abfragen; noch laufende Jobs bis zu 3× erneut abfragen
+        sleep(self::POLL_WAIT);
+        $results = [];
+        $pending = array_filter($jobs);
+        for ($round = 0; $round < 4 && $pending; $round++) {
+            if ($round > 0) sleep(3);
+            foreach ($pending as $id => $jobId) {
+                $poll   = $this->httpPost(self::POLL_URL, json_encode(['id' => $jobId]), $headers);
+                $status = $poll['result']['status'] ?? $poll['status'] ?? null;
+                $results[$id] = $poll;
+                if ($status === null || !in_array(strtolower((string) $status), ['pending', 'queued', 'running', 'inprogress', 'in_progress'], true)) {
+                    unset($pending[$id]);
+                }
+            }
+        }
+
+        // 3. Auswerten
+        $slots = [];
+        foreach ($identifiers as $id) {
+            $raw = $jobs[$id] ? ($results[$id] ?? null) : null;
+            $rules = $raw['result']['result']['rules'] ?? $raw['result']['rules'] ?? null;
+            $slots[$id] = [
+                'identifier' => $id,
+                'ok'         => is_array($rules),
+                'rules'      => is_array($rules) ? $rules : [],
+                'permanent'  => is_array($rules) ? count($rules) === 0 : null,
+                'raw'        => $raw ?? ['error' => 'Keine Job-ID erhalten'],
+            ];
+            $this->dbLog('POLL_RESULT', 'Zeitregeln Slot ' . $id, ['result' => $raw]);
+        }
+
+        return ['success' => true, 'slots' => $slots];
     }
 
     public function getLockStatus(string $device = ''): array

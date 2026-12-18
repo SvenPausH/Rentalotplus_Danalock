@@ -85,6 +85,13 @@ case 'delete_pin':
                     $app->input->get('device', '', 'string')
                 ));
                 break;
+            case 'get_slot_rules':
+                // nur lesend – Slots komma-getrennt, z.B. "3,4,5"
+                $this->sendJson($helper->getSlotRules(
+                    explode(',', $app->input->get('identifiers', '', 'string')),
+                    $app->input->get('device', '', 'string')
+                ));
+                break;
             case 'lock_status':
                 $this->sendJson($helper->getLockStatus(
                     $app->input->get('device', '', 'string')

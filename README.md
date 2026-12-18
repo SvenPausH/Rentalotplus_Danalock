@@ -15,6 +15,7 @@ verknüpft mit den Buchungsdaten von [Rentalot Plus](https://github.com/SvenPaus
 - **Zufalls-PIN** – Generator für sichere 6-stellige PINs
 - **Automatische Slot-Freigabe** – Abgelaufene Slots werden beim Laden automatisch freigegeben
 - **Belegte Slots** – Im PIN-Dialog werden bereits vergebene Slots als „(belegt)" angezeigt
+- **Gesperrte Slots** – Slots für eigene PINs (z.B. Eigentümer, Reinigung) lassen sich in den Optionen sperren und werden keiner Buchung zugewiesen
 - **Alle PIN-Slots** – Übersicht aller 20 Schloss-Slots mit Gastname und Uhrzeiten aus der DB
 - **Schloss-Status** – Zeigt ob das Schloss gesperrt oder offen ist
 - **Debug-Log** – Vollständige API-Kommunikation protokollieren (ein-/ausschaltbar)
@@ -60,6 +61,7 @@ Ein aktives **Danalock-Konto** (my.danalock.com) ist erforderlich.
 | Standard Check-in Zeit | Voreinstellung für neue Buchungen, z.B. `16:00` |
 | Standard Check-out Zeit | Voreinstellung für neue Buchungen, z.B. `10:00` |
 | Haus → Schloss Zuordnung | Für mehrere Häuser (siehe unten) |
+| Gesperrte Slots | Komma-getrennt, z.B. `1,2` – Slots für eigene PINs (Eigentümer, Reinigung), die nie einer Buchung zugewiesen werden |
 
 ### MAC-Adresse des Schlosses finden
 
@@ -102,9 +104,14 @@ liegt automatisch freigegeben.
 Liest alle 20 Slots direkt vom Schloss (dauert ca. 10 Sekunden).
 Zeigt Gastname und Zeiten aus der lokalen Datenbank.
 
-> **Hinweis:** Die Danalock Bridge API gibt beim Auslesen keine
-> Zeitfenster-Informationen zurück – nur Slot-Nummer, Aktiv/Frei
-> und PIN-Ziffern. Zeiten kommen aus unserer DB.
+Gesperrte Slots sind mit „🔒 gesperrt“ markiert und haben keinen Freigeben-Button.
+
+**Gültigkeit lesen** fragt für jeden aktiven Slot die Zeitregeln am Schloss ab:
+keine Regel = PIN gilt **dauerhaft**, sonst **zeitbasiert** mit Zeitfenster.
+Die Rohantworten stehen unter „Rohdaten vom Schloss“.
+
+> **Hinweis:** `get-pin-codes` liefert nur Slot-Nummer, Aktiv/Frei und
+> PIN-Ziffern. Die Gültigkeit kommt aus `get-time-restriction-rules` je Slot.
 
 ### Debug-Log
 

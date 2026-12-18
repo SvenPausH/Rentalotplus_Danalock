@@ -95,6 +95,30 @@ public function getPassword(): string
     public function getUnitMapping(): array      { return $this->unitMapping; }
     public function isDebugEnabled(): bool       { return (bool) $this->params->get('debug_enabled', 0); }
 
+    /**
+     * Gesperrte Slots (z.B. eigene PIN, Reinigung) aus der Option "locked_slots", z.B. "1,2".
+     * Leerzeichen und Semikolons sind erlaubt; ungültige Werte werden ignoriert.
+     *
+     * @return int[]
+     */
+    public function getLockedSlots(): array
+    {
+        $slots = [];
+        foreach (preg_split('/[\s,;]+/', (string) $this->params->get('locked_slots', '')) as $part) {
+            $n = (int) $part;
+            if ($n >= 1 && $n <= 20) {
+                $slots[$n] = $n;
+            }
+        }
+        sort($slots);
+        return array_values($slots);
+    }
+
+    public function isSlotLocked(int $identifier): bool
+    {
+        return in_array($identifier, $this->getLockedSlots(), true);
+    }
+
     public function getDeviceForUnit(int $unitId): string
     {
         return $this->unitMapping[$unitId] ?? $this->getDefaultDevice();
