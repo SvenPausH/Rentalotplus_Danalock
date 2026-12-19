@@ -98,11 +98,31 @@ class Com_Rentalotplus_DanalockInstallerScript
             // 3. Menüpunkt unter Rentalot Plus einordnen
             $this->fixMenuParent($db);
 
+            // 4. Tabellen, die mit späteren Versionen dazugekommen sind (install.mysql.sql läuft nur bei Neuinstallation)
+            if ($type === 'update') {
+                $this->createSlotCacheTable($db);
+            }
+
         } catch (\Exception $e) {
             $app->enqueueMessage('Danalock Installer Fehler: ' . $e->getMessage(), 'error');
         }
 
         return true;
+    }
+
+    /** Zwischenspeicher für den zuletzt vom Schloss gelesenen Stand der PIN-Slots (ab 1.2.4) */
+    private function createSlotCacheTable($db): void
+    {
+        $db->setQuery("CREATE TABLE IF NOT EXISTS `#__rentalot_plus_danalock_slots` (
+    `device`        VARCHAR(32) NOT NULL,
+    `identifier`    TINYINT     NOT NULL,
+    `status`        TINYINT     NOT NULL DEFAULT 0,
+    `digits`        VARCHAR(10) NOT NULL DEFAULT '',
+    `pins_read_at`  DATETIME    NULL DEFAULT NULL,
+    `rules`         TEXT        NULL,
+    `rules_read_at` DATETIME    NULL DEFAULT NULL,
+    PRIMARY KEY (`device`, `identifier`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci")->execute();
     }
 
     private function fixMenuParent($db): void

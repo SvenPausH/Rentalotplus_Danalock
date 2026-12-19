@@ -13,6 +13,7 @@ class DanalockHelper
     const POLL_URL   = 'https://bridge.danalockservices.com/bridge/v1/poll';
     const POLL_WAIT  = 7;
     const DB_LOG_TABLE = '#__rentalot_plus_danalock_log';
+    const SLOT_TABLE   = '#__rentalot_plus_danalock_slots';   // zuletzt vom Schloss gelesener Stand
 
     private DanalockConfig $config;
     private bool $debugEnabled;
@@ -145,7 +146,7 @@ class DanalockHelper
         }
 
         // Schritt 1: Bestehende Zeitregel löschen (falls vorhanden)
-        $this->deleteTimeRestrictionRule($token, $device, $identifier);
+        $oldRulesCleared = $this->deleteTimeRestrictionRule($token, $device, $identifier);
 
         // Schritt 2: PIN setzen
         $result  = $this->executeBridgeCommand(
@@ -157,10 +158,10 @@ class DanalockHelper
 
         // Schritt 3: Zeitregel erstellen wenn Zeiten angegeben
         $timeResult = null;
+        $dateFrom   = null;
+        $dateTo     = null;
         if ($checkin && $checkout) {
             // Buchungsdaten (Datum) aus DB laden
-            $dateFrom = null;
-            $dateTo   = null;
             try {
                 $db       = Factory::getDbo();
                 $booking  = $db->setQuery(
@@ -182,6 +183,30 @@ class DanalockHelper
                     'Zeitregel: Slot ' . $identifier . ' ' . $startArg . ' bis ' . $endArg
                 );
             }
+        }
+
+        // Zwischenspeicher nachtragen – so muss das Schloss nicht neu ausgelesen werden
+        if ($success) {
+            $rules = null;                                    // unbekannt → in der Übersicht "?"
+            if ($oldRulesCleared) {
+                if ($timeResult === null) {
+                    $rules = [];                              // keine Zeitregel → dauerhaft
+                } elseif (($timeResult['result']['afi_status'] ?? null) === 0 && $dateFrom && $dateTo) {
+                    $rules = [[
+                        'handle' => $timeResult['result']['handle'] ?? null,
+                        'from'   => ['date_time' => self::ruleDateTime($dateFrom, $checkin)],
+                        'to'     => ['date_time' => self::ruleDateTime($dateTo, $checkout)],
+                    ]];
+                }
+            }
+            $now = date('Y-m-d H:i:s');
+            $this->cacheSlot($device, $identifier, [
+                'status'        => 2,
+                'digits'        => $pin,
+                'pins_read_at'  => $now,
+                'rules'         => $rules === null ? null : json_encode($rules),
+                'rules_read_at' => $rules === null ? null : $now,
+            ]);
         }
 
         return [
@@ -221,7 +246,7 @@ class DanalockHelper
      * Fragt zuerst die Regeln ab, extrahiert den 'handle' und löscht ihn.
      * Die Regel-ID heißt beim Danalock 'handle'.
      */
-    private function deleteTimeRestrictionRule(string $token, string $device, int $identifier): void
+    private function deleteTimeRestrictionRule(string $token, string $device, int $identifier): bool
     {
         try {
             $result = $this->executeBridgeCommand(
@@ -238,22 +263,28 @@ class DanalockHelper
             if (!is_array($rules)) {
                 // Abfrage nicht gelungen – alte Regeln bleiben evtl. bestehen (siehe Debug-Log)
                 $this->dbLog('EXECUTE_ERROR', 'Zeitregeln für Slot ' . $identifier . ' konnten nicht gelesen werden – alte Regel wird nicht gelöscht', ['result' => $result]);
-                return;
+                return false;
             }
+            $allDeleted = true;
 
             foreach ($rules as $rule) {
                 $handle = $rule['handle'] ?? null;
                 if ($handle !== null) {
-                    $this->executeBridgeCommand(
+                    $del = $this->executeBridgeCommand(
                         $token, $device,
                         'afi.pin-codes.delete-time-restriction-rule',
                         [(int)$handle],
                         'Zeitregel löschen: Handle ' . $handle
                     );
+                    if (($del['result']['afi_status'] ?? null) !== 0) {
+                        $allDeleted = false;
+                    }
                 }
             }
+            return $allDeleted;
         } catch (\Exception $e) {
-            // Keine Regel vorhanden oder Fehler – kein Problem, weiter mit PIN setzen
+            // Fehler – weiter mit PIN setzen; ob alte Regeln noch da sind, ist dann unbekannt
+            return false;
         }
     }
 
@@ -377,7 +408,65 @@ class DanalockHelper
             'Alle PINs auslesen'
         );
 
-        // DB-Daten dazu laden
+        $pinCodes = $result['result']['pin_codes'] ?? null;
+        if (!is_array($pinCodes)) {
+            return ['success' => false, 'error' => 'Schloss hat keine PIN-Liste geliefert (siehe Debug-Log)',
+                    'data' => $result];
+        }
+
+        // Zwischenspeicher aktualisieren. Hat sich PIN oder Status eines Slots geändert,
+        // ist die gespeicherte Gültigkeit nicht mehr verlässlich und wird verworfen.
+        $cached = $this->loadSlotCache($device);
+        $now    = date('Y-m-d H:i:s');
+        foreach ($pinCodes as $p) {
+            $id     = (int) ($p['identifier'] ?? 0);
+            $status = (int) ($p['status'] ?? 0);
+            $digits = (string) ($p['digits'] ?? '');
+            if ($id < 1 || $id > 20) continue;
+
+            $fields = ['status' => $status, 'digits' => $digits, 'pins_read_at' => $now];
+            $old    = $cached[$id] ?? null;
+            if (!$old || (int) $old['status'] !== $status || $old['digits'] !== $digits) {
+                $fields['rules']         = $status === 2 ? null : json_encode([]);
+                $fields['rules_read_at'] = $status === 2 ? null : $now;
+            }
+            $this->cacheSlot($device, $id, $fields);
+        }
+
+        return ['success' => true, 'data' => $result] + $this->getCachedSlots($device);
+    }
+
+    /**
+     * Zuletzt vom Schloss gelesener Stand aller Slots (ohne Abfrage am Schloss),
+     * dazu die Gäste aus der Joomla-DB und die gesperrten Slots.
+     */
+    public function getCachedSlots(string $device = ''): array
+    {
+        if (empty($device)) $device = $this->config->getDefaultDevice();
+
+        $slots = [];
+        foreach ($this->loadSlotCache($device) as $id => $row) {
+            $slots[] = [
+                'identifier'    => $id,
+                'status'        => (int) $row['status'],
+                'digits'        => $row['digits'],
+                'pins_read_at'  => $row['pins_read_at'],
+                'rules'         => $row['rules'] === null ? null : json_decode($row['rules'], true),
+                'rules_read_at' => $row['rules_read_at'],
+            ];
+        }
+
+        return [
+            'success'      => true,
+            'slots'        => $slots,
+            'db_pins'      => $this->getDbPins(),
+            'locked_slots' => $this->config->getLockedSlots(),
+        ];
+    }
+
+    /** Gastnamen und Zeiten der vergebenen Slots aus der Joomla-DB */
+    private function getDbPins(): array
+    {
         $dbPins = [];
         try {
             $db   = Factory::getDbo();
@@ -398,8 +487,72 @@ class DanalockHelper
             }
         } catch (\Exception $e) {}
 
-        return ['success' => true, 'data' => $result, 'db_pins' => $dbPins,
-                'locked_slots' => $this->config->getLockedSlots()];
+        return $dbPins;
+    }
+
+    // -------------------------------------------------------------------------
+    // Zwischenspeicher der Slots (Tabelle #__rentalot_plus_danalock_slots)
+    // -------------------------------------------------------------------------
+
+    /** @return array<int, array> Zeilen je Slot-Nummer */
+    private function loadSlotCache(string $device): array
+    {
+        try {
+            $db   = Factory::getDbo();
+            $rows = $db->setQuery(
+                $db->getQuery(true)
+                    ->select('*')
+                    ->from($db->quoteName(self::SLOT_TABLE))
+                    ->where($db->quoteName('device') . ' = ' . $db->quote($device))
+                    ->order('identifier ASC')
+            )->loadAssocList();
+        } catch (\Exception $e) {
+            return [];                                        // Tabelle fehlt o.ä. – dann eben ohne Zwischenspeicher
+        }
+
+        $out = [];
+        foreach ($rows as $row) {
+            $out[(int) $row['identifier']] = $row;
+        }
+        return $out;
+    }
+
+    /** Legt die Zeile eines Slots an oder ändert die angegebenen Felder */
+    private function cacheSlot(string $device, int $identifier, array $fields): void
+    {
+        try {
+            $db  = Factory::getDbo();
+            $obj = (object) array_merge(['device' => $device, 'identifier' => $identifier], $fields);
+
+            $exists = (int) $db->setQuery(
+                $db->getQuery(true)
+                    ->select('COUNT(*)')
+                    ->from($db->quoteName(self::SLOT_TABLE))
+                    ->where($db->quoteName('device') . ' = ' . $db->quote($device))
+                    ->where($db->quoteName('identifier') . ' = ' . $identifier)
+            )->loadResult();
+
+            if ($exists) {
+                $db->updateObject(self::SLOT_TABLE, $obj, ['device', 'identifier'], true);   // true: NULL-Werte mitschreiben
+            } else {
+                $db->insertObject(self::SLOT_TABLE, $obj);
+            }
+        } catch (\Exception $e) {
+            $this->dbLog('EXECUTE_ERROR', 'Zwischenspeicher für Slot ' . $identifier . ' nicht geschrieben', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /** Datum (Y-m-d) + Uhrzeit (HH:MM) im Format der Danalock-Zeitregeln */
+    private static function ruleDateTime(string $date, string $time): array
+    {
+        $d = new \DateTime($date . ' ' . $time);
+        return [
+            'year'         => (int) $d->format('Y'),
+            'month'        => (int) $d->format('n'),
+            'day_of_month' => (int) $d->format('j'),
+            'hour'         => (int) $d->format('G'),
+            'minute'       => (int) $d->format('i'),
+        ];
     }
 
     /**
@@ -427,6 +580,12 @@ class DanalockHelper
 
         $rules = $raw['result']['rules'] ?? $raw['result']['result']['rules'] ?? null;
 
+        $readAt = null;
+        if (is_array($rules)) {
+            $readAt = date('Y-m-d H:i:s');
+            $this->cacheSlot($device, $identifier, ['rules' => json_encode($rules), 'rules_read_at' => $readAt]);
+        }
+
         return [
             'success' => true,
             'slot'    => [
@@ -434,6 +593,7 @@ class DanalockHelper
                 'ok'         => is_array($rules),
                 'rules'      => is_array($rules) ? $rules : [],
                 'permanent'  => is_array($rules) ? count($rules) === 0 : null,
+                'read_at'    => $readAt,
                 'raw'        => $raw,
             ],
         ];

@@ -85,6 +85,12 @@ case 'delete_pin':
                     $app->input->get('device', '', 'string')
                 ));
                 break;
+            case 'get_cached_slots':
+                // nur lesend – zuletzt vom Schloss gelesener Stand aus der Tabelle
+                $this->sendJson($helper->getCachedSlots(
+                    $app->input->get('device', '', 'string')
+                ));
+                break;
             case 'get_slot_rules':
                 // nur lesend – ein Slot pro Aufruf (die Bridge kann nur einen Befehl gleichzeitig)
                 $this->sendJson($helper->getSlotRules(

@@ -85,8 +85,13 @@ $rpMenu = !empty($this->rpSidebar);
                   title="Fragt für jeden aktiven Slot nacheinander die Zeitregeln am Schloss ab">⏱ Gültigkeit lesen</button>
         </div>
       </div>
-      <p class="text-muted small">Liest den aktuellen Stand direkt vom Schloss – dauert ca. 10 Sekunden.
-        „Gültigkeit lesen“ fragt die Zeitregeln der aktiven Slots nacheinander ab (ca. 8 Sekunden pro Slot, jederzeit abbrechbar).</p>
+      <p class="text-muted small mb-1">Angezeigt wird der zuletzt vom Schloss gelesene Stand.
+        „Vom Schloss laden“ liest PINs neu (ca. 10 Sekunden), „Gültigkeit lesen“ die Zeitregeln aller aktiven Slots
+        nacheinander (ca. 8 Sekunden pro Slot, jederzeit abbrechbar). Mit ⏱ in einer Zeile wird nur dieser Slot gelesen.</p>
+      <p class="small mb-3"><span class="text-muted">PINs gelesen:</span> <strong id="dl-pins-read-at">–</strong></p>
+      <div id="dl-sempty" class="alert alert-info" style="display:none">
+        Noch kein Stand gespeichert. Bitte einmal „↻ Vom Schloss laden“.
+      </div>
       <div id="dl-sload" style="display:none" class="text-center py-4 text-muted">
         <div class="spinner-border text-primary mb-2"></div><br>Wird geladen…
       </div>
@@ -223,7 +228,8 @@ function initTabs() {
             document.getElementById('dl-tab-slots').style.display    = tab === 'slots'    ? '' : 'none';
             document.getElementById('dl-tab-log').style.display      = tab === 'log'      ? '' : 'none';
             if (tab === 'log') dlLoadLog();
-            if (tab === 'slots' && document.getElementById('dl-swrap').style.display === 'none') { dlLoadSlots(); }
+            // gespeicherter Stand kommt aus der DB (schnell) – daher bei jedem Wechsel neu, damit z.B. gerade gespeicherte PINs drin sind
+            if (tab === 'slots' && !rulesRunning) { dlShowCachedSlots(); }
         });
     });
 }
@@ -385,65 +391,164 @@ window.dlDelFromBooking = function(bid, btn) {
 };
 
 // ── Slots laden ──────────────────────────────────────────────────────
-window.dlLoadSlots = function() {
-    show('dl-sload'); hide('dl-swrap');
-    dlPost(AJAX('get_pins'), {device: DEV}, function(data) {
+// Gespeicherten Stand anzeigen (ohne Abfrage am Schloss)
+window.dlShowCachedSlots = function() {
+    show('dl-sload'); hide('dl-swrap'); hide('dl-sempty');
+    dlPost(AJAX('get_cached_slots'), {device: DEV}, function(data) {
         hide('dl-sload');
         if (!data.success) { dlAlert('Fehler: ' + (data.error || ''), 'danger'); return; }
-        var pins  = (data.data && data.data.result && data.data.result.pin_codes) || [];
-        var dbMap = data.db_pins || {};
-        if (data.locked_slots) lockedSlots = data.locked_slots;
-        rawPins = data.data;
+        renderSlots(data);
+    });
+};
+
+// PINs neu vom Schloss lesen (Gültigkeit bleibt, solange sich die PIN nicht geändert hat)
+window.dlLoadSlots = function() {
+    if (rulesRunning) { dlAlert('Bitte warten, bis „Gültigkeit lesen“ fertig ist oder es stoppen.', 'warning'); return; }
+    show('dl-sload'); hide('dl-swrap'); hide('dl-sempty');
+    dlPost(AJAX('get_pins'), {device: DEV}, function(data) {
+        hide('dl-sload');
+        rawPins = data.data || null;
         document.getElementById('dl-sraw').textContent = 'get-pin-codes:\n' + JSON.stringify(rawPins, null, 2);
-        var tbody = document.getElementById('dl-sbody');
-        tbody.innerHTML = '';
-        pins.forEach(function(p) {
-            var active = p.status === 2;
-            var db     = dbMap[p.identifier] || {};
-            var locked = isLocked(p.identifier);
-            var tr = document.createElement('tr');
-            tr.setAttribute('data-slot', p.identifier);
-            tr.setAttribute('data-active', active ? '1' : '0');
-            if (locked) tr.className = 'table-secondary';
-            tr.innerHTML =
-                '<td><strong>Slot ' + p.identifier + '</strong>' +
-                    (locked ? ' <span class="badge bg-dark" title="Optionen → Gesperrte Slots">🔒 gesperrt</span>' : '') + '</td>' +
-                '<td>' + (active ? '<span class="text-success fw-semibold">● Aktiv</span>' : '<span class="text-muted">○ Frei</span>') + '</td>' +
-                '<td>' + (active ? '<code>' + esc(p.digits) + '</code>' : '–') + '</td>' +
-                '<td class="dl-valid">' + (active ? '<span class="text-muted">?</span>' : '–') + '</td>' +
-                '<td>' + (db.guest_name ? esc(db.guest_name) : '<span class="text-muted">–</span>') + '</td>' +
-                '<td>' + (db.checkin_time  || '–') + '</td>' +
-                '<td>' + (db.checkout_time || '–') + '</td>' +
-                '<td class="text-end"></td>';
-            tbody.appendChild(tr);
+        if (!data.success) { dlAlert('Fehler: ' + (data.error || ''), 'danger'); if (data.slots) renderSlots(data); return; }
+        renderSlots(data);
+    });
+};
+
+function renderSlots(data) {
+    var slots = data.slots || [];
+    var dbMap = data.db_pins || {};
+    if (data.locked_slots) lockedSlots = data.locked_slots;
+
+    if (!slots.length) {
+        document.getElementById('dl-pins-read-at').textContent = 'noch nie';
+        document.getElementById('dl-rules-btn').disabled = true;
+        show('dl-sempty');
+        return;
+    }
+
+    // ältester Lesezeitpunkt der PINs = Stand der Liste
+    var readAt = slots.map(function(p) { return p.pins_read_at || ''; }).sort()[0];
+    document.getElementById('dl-pins-read-at').textContent = readAt ? fmtDbDateTime(readAt) : 'unbekannt';
+
+    var tbody = document.getElementById('dl-sbody');
+    tbody.innerHTML = '';
+    slots.forEach(function(p) {
+        var active = p.status === 2;
+        var db     = dbMap[p.identifier] || {};
+        var locked = isLocked(p.identifier);
+        var tr = document.createElement('tr');
+        tr.setAttribute('data-slot', p.identifier);
+        tr.setAttribute('data-active', active ? '1' : '0');
+        if (locked) tr.className = 'table-secondary';
+        tr.innerHTML =
+            '<td><strong>Slot ' + p.identifier + '</strong>' +
+                (locked ? ' <span class="badge bg-dark" title="Optionen → Gesperrte Slots">🔒 gesperrt</span>' : '') + '</td>' +
+            '<td>' + (active ? '<span class="text-success fw-semibold">● Aktiv</span>' : '<span class="text-muted">○ Frei</span>') + '</td>' +
+            '<td>' + (active ? '<code>' + esc(p.digits) + '</code>' : '–') + '</td>' +
+            '<td class="dl-valid">' + (active ? validityHtml(p.rules, p.rules_read_at) : '–') + '</td>' +
+            '<td>' + (db.guest_name ? esc(db.guest_name) : '<span class="text-muted">–</span>') + '</td>' +
+            '<td>' + (db.checkin_time  || '–') + '</td>' +
+            '<td>' + (db.checkout_time || '–') + '</td>' +
+            '<td class="text-end text-nowrap"></td>';
+        tbody.appendChild(tr);
+        var actions = tr.querySelector('td:last-child');
+
+        if (active) {
+            var ruleBtn = document.createElement('button');
+            ruleBtn.className = 'btn btn-sm btn-outline-secondary dl-rule-btn';
+            ruleBtn.innerHTML = '⏱';
+            ruleBtn.title = 'Gültigkeit nur für diesen Slot vom Schloss lesen (ca. 8 Sek.)';
+            ruleBtn.addEventListener('click', function() {
+                if (rulesRunning) { dlAlert('Bitte warten, bis „Gültigkeit lesen“ fertig ist oder es stoppen.', 'warning'); return; }
+                rulesRunning = true;
+                setRowButtons(true);
+                readSlotRule(tr, function() { rulesRunning = false; setRowButtons(false); });
+            });
+            actions.appendChild(ruleBtn);
+        }
+
+        if (CAN_DELETE && !locked) {
             var delBtn = document.createElement('button');
-            delBtn.className = 'btn btn-sm btn-outline-danger';
-delBtn.innerHTML = '↩ Freigeben';
+            delBtn.className = 'btn btn-sm btn-outline-danger ms-1';
+            delBtn.innerHTML = '↩ Freigeben';
             if (!active) delBtn.disabled = true;
             delBtn.setAttribute('data-slot', p.identifier);
             delBtn.addEventListener('click', function() {
                 dlDelSlot(parseInt(this.getAttribute('data-slot')), this);
             });
-if (CAN_DELETE && !locked) tr.querySelector('td:last-child').appendChild(delBtn);
-        });
-        document.getElementById('dl-rules-btn').disabled = !pins.length;
-        show('dl-swrap');
+            actions.appendChild(delBtn);
+        }
     });
-};
+    document.getElementById('dl-rules-btn').disabled = false;
+    show('dl-swrap');
+}
+
+// Gültigkeits-Zelle: Regeln + wann sie gelesen wurden; null = noch nie gelesen / veraltet
+function validityHtml(rules, readAt) {
+    if (rules === null || rules === undefined) {
+        return '<span class="text-muted" title="Noch nicht gelesen oder PIN seitdem geändert">?</span>';
+    }
+    var html;
+    if (!rules.length) {
+        html = '<span class="badge bg-info text-dark">♾ dauerhaft</span>';
+    } else {
+        var seen = {};
+        html = rules.map(function(rule) {
+            var key  = JSON.stringify([rule.from, rule.to]);
+            var out  = fmtRule(rule) + (seen[key] ? ' <span class="badge bg-danger" title="Gleiche Zeitregel mehrfach im Schloss (Handle ' + esc(rule.handle) + ')">doppelt</span>' : '');
+            seen[key] = true;
+            return out;
+        }).join('<br>');
+    }
+    return html + (readAt ? '<div class="text-muted" style="font-size:0.75em">gelesen ' + esc(fmtDbDateTime(readAt)) + '</div>' : '');
+}
+
+// "2026-12-19 14:59:03" → "19.12.2026 14:59"
+function fmtDbDateTime(s) {
+    var m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+    return m ? m[3] + '.' + m[2] + '.' + m[1] + ' ' + m[4] + ':' + m[5] : s;
+}
+
+function setRowButtons(disabled) {
+    document.querySelectorAll('#dl-sbody .dl-rule-btn').forEach(function(b) { b.disabled = disabled; });
+}
 
 window.dlDelSlot = function(slot, btn) {
 if (!confirm('Slot ' + slot + ' freigeben?\nDie Zuordnung zur Buchung wird gelöscht. Der PIN bleibt im Schloss aktiv, bis er überschrieben wird.')) return;
     btn.disabled = true;
     dlPost(AJAX('delete_pin'), {identifier: slot, device: DEV}, function(data) {
         btn.disabled = false;
-if (data.success) { dlAlert(data.message ? ('Slot ' + slot + ': ' + data.message) : ('Slot ' + slot + ' freigegeben.'), 'success'); dlLoadSlots(); }
+if (data.success) { dlAlert(data.message ? ('Slot ' + slot + ': ' + data.message) : ('Slot ' + slot + ' freigegeben.'), 'success'); dlShowCachedSlots(); }
         else dlAlert('Fehler: ' + (data.error || ''), 'danger');
     });
 };
 
-// ── Gültigkeit (Zeitregeln) der aktiven Slots lesen ──────────────────
+// ── Gültigkeit (Zeitregeln) lesen ────────────────────────────────────
 // Die Bridge kann nur einen Befehl gleichzeitig ausführen – daher Slot für Slot.
 var rulesRunning = false;
+var rawRules = {};
+
+// Einen Slot lesen; die Antwort speichert der Server im Zwischenspeicher
+function readSlotRule(tr, done) {
+    var id   = tr.getAttribute('data-slot');
+    var cell = tr.querySelector('.dl-valid');
+    cell.innerHTML = '<span class="spinner-border spinner-border-sm text-secondary"></span>';
+
+    dlPost(AJAX('get_slot_rules'), {identifier: id, device: DEV}, function(data) {
+        var info = data.success ? data.slot : null;
+        rawRules[id] = info ? info.raw : data;
+        if (!info || !info.ok) {
+            cell.innerHTML = '<span class="text-danger" title="Antwort siehe Rohdaten bzw. Debug-Log">⚠ nicht lesbar</span>';
+        } else {
+            cell.innerHTML = validityHtml(info.rules, info.read_at);
+        }
+        document.getElementById('dl-sraw').textContent =
+            'get-pin-codes:\n' + JSON.stringify(rawPins, null, 2) +
+            '\n\nget-time-restriction-rules je Slot:\n' + JSON.stringify(rawRules, null, 2);
+        done();
+    });
+}
+
 window.dlLoadRules = function() {
     var btn = document.getElementById('dl-rules-btn');
     if (rulesRunning) { rulesRunning = false; btn.textContent = '⏱ wird gestoppt…'; return; }
@@ -452,47 +557,19 @@ window.dlLoadRules = function() {
     if (!rows.length) { dlAlert('Keine aktiven Slots.', 'info'); return; }
 
     rulesRunning = true;
-    rows.forEach(function(r) { r.querySelector('.dl-valid').innerHTML = '<span class="text-muted">wartet…</span>'; });
-    var raw = {};
+    setRowButtons(true);
     var i = 0;
 
     function next() {
         if (!rulesRunning || i >= rows.length) {
             rulesRunning = false;
+            setRowButtons(false);
             btn.textContent = '⏱ Gültigkeit lesen';
-            rows.forEach(function(r) {
-                var c = r.querySelector('.dl-valid');
-                if (c.textContent === 'wartet…') c.innerHTML = '<span class="text-muted">?</span>';
-            });
             return;
         }
-        var r    = rows[i++];
-        var id   = r.getAttribute('data-slot');
-        var cell = r.querySelector('.dl-valid');
-        btn.textContent = '⏹ Stopp (Slot ' + id + ', ' + i + '/' + rows.length + ')';
-        cell.innerHTML = '<span class="spinner-border spinner-border-sm text-secondary"></span>';
-
-        dlPost(AJAX('get_slot_rules'), {identifier: id, device: DEV}, function(data) {
-            var info = data.success ? data.slot : null;
-            raw[id] = info ? info.raw : data;
-            if (!info || !info.ok) {
-                cell.innerHTML = '<span class="text-danger" title="Antwort siehe Rohdaten">⚠ unbekannt</span>';
-            } else if (info.permanent) {
-                cell.innerHTML = '<span class="badge bg-info text-dark">♾ dauerhaft</span>';
-            } else {
-                var seen = {};
-                cell.innerHTML = info.rules.map(function(rule) {
-                    var key  = JSON.stringify([rule.from, rule.to]);
-                    var html = fmtRule(rule) + (seen[key] ? ' <span class="badge bg-danger" title="Gleiche Zeitregel mehrfach im Schloss (Handle ' + esc(rule.handle) + ')">doppelt</span>' : '');
-                    seen[key] = true;
-                    return html;
-                }).join('<br>');
-            }
-            document.getElementById('dl-sraw').textContent =
-                'get-pin-codes:\n' + JSON.stringify(rawPins, null, 2) +
-                '\n\nget-time-restriction-rules je Slot:\n' + JSON.stringify(raw, null, 2);
-            next();
-        });
+        var r = rows[i++];
+        btn.textContent = '⏹ Stopp (Slot ' + r.getAttribute('data-slot') + ', ' + i + '/' + rows.length + ')';
+        readSlotRule(r, next);
     }
     next();
 };

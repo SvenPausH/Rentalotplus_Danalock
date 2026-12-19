@@ -101,18 +101,22 @@ liegt automatisch freigegeben.
 
 ### Alle PIN-Slots
 
-Liest alle 20 Slots direkt vom Schloss (dauert ca. 10 Sekunden).
-Zeigt Gastname und Zeiten aus der lokalen Datenbank.
+Zeigt den **zuletzt vom Schloss gelesenen Stand** aller 20 Slots – sofort, ohne auf das Schloss
+zu warten. Der Stand wird in der Datenbank gespeichert und bleibt auch nach dem Abmelden erhalten;
+oben steht, wann die PINs zuletzt gelesen wurden, in jeder Zeile, wann die Gültigkeit gelesen wurde.
+
+- **↻ Vom Schloss laden** – liest PINs und Aktiv/Frei neu (ca. 10 Sekunden).
+  Hat sich die PIN eines Slots geändert, wird dessen Gültigkeit als unbekannt („?“) markiert.
+- **⏱ Gültigkeit lesen** – fragt für jeden aktiven Slot nacheinander die Zeitregeln am Schloss ab
+  (ca. 8 Sekunden pro Slot – die Bridge kann nur einen Befehl gleichzeitig ausführen), jederzeit abbrechbar.
+  Keine Regel = PIN gilt **dauerhaft**, sonst **zeitbasiert** mit Zeitfenster
+  (⏱ ab … / ⏱ gültig / ⌛ abgelaufen; „doppelt“ = gleiche Regel mehrfach im Schloss).
+- **⏱ in einer Zeile** – liest die Gültigkeit nur dieses Slots.
+- Wird eine PIN über die Komponente gesetzt, wird der gespeicherte Stand direkt mit aktualisiert.
+  Änderungen über die Danalock-App bemerkt die Komponente erst beim nächsten Auslesen.
 
 Gesperrte Slots sind mit „🔒 gesperrt“ markiert und haben keinen Freigeben-Button.
-
-**Gültigkeit lesen** fragt für jeden aktiven Slot nacheinander die Zeitregeln am Schloss ab
-(ca. 8 Sekunden pro Slot – die Bridge kann nur einen Befehl gleichzeitig ausführen):
-keine Regel = PIN gilt **dauerhaft**, sonst **zeitbasiert** mit Zeitfenster.
-Die Rohantworten stehen unter „Rohdaten vom Schloss“.
-
-> **Hinweis:** `get-pin-codes` liefert nur Slot-Nummer, Aktiv/Frei und
-> PIN-Ziffern. Die Gültigkeit kommt aus `get-time-restriction-rules` je Slot.
+Die Rohantworten des Schlosses stehen unter „Rohdaten vom Schloss“.
 
 ### Debug-Log
 
@@ -138,6 +142,20 @@ Nur zur Fehlersuche aktivieren.
 ### `jos_rentalot_plus_danalock_log`
 
 Debug-Log-Einträge (nur bei aktiviertem Logging).
+
+### `jos_rentalot_plus_danalock_slots`
+
+Zuletzt vom Schloss gelesener Stand je Schloss und Slot (Zwischenspeicher für „Alle PIN-Slots“).
+
+| Spalte | Typ | Beschreibung |
+|---|---|---|
+| `device` | VARCHAR(32) | MAC-Adresse des Schlosses |
+| `identifier` | TINYINT | Slot-Nummer (1–20) |
+| `status` | TINYINT | 2 = aktiv, 1 = frei |
+| `digits` | VARCHAR(10) | PIN-Code |
+| `pins_read_at` | DATETIME | wann PIN/Status gelesen wurden |
+| `rules` | TEXT | Zeitregeln als JSON; `[]` = dauerhaft, NULL = unbekannt |
+| `rules_read_at` | DATETIME | wann die Zeitregeln gelesen wurden |
 
 ---
 

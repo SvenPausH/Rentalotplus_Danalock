@@ -18,3 +18,15 @@ CREATE TABLE IF NOT EXISTS `#__rentalot_plus_danalock_log` (
     `context`    MEDIUMTEXT,
     PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Zwischenspeicher: zuletzt vom Schloss gelesener Stand der PIN-Slots
+CREATE TABLE IF NOT EXISTS `#__rentalot_plus_danalock_slots` (
+    `device`        VARCHAR(32) NOT NULL,
+    `identifier`    TINYINT     NOT NULL,
+    `status`        TINYINT     NOT NULL DEFAULT 0,
+    `digits`        VARCHAR(10) NOT NULL DEFAULT '',
+    `pins_read_at`  DATETIME    NULL DEFAULT NULL,
+    `rules`         TEXT        NULL,
+    `rules_read_at` DATETIME    NULL DEFAULT NULL,
+    PRIMARY KEY (`device`, `identifier`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
