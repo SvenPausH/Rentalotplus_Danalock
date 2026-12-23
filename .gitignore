@@ -1,0 +1,22 @@
+# ZIP packages are built by the GitHub workflow
+*.zip
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+# Docker
+.env
+logs/
+
+# Joomla Installation (nicht versionieren)
+joomla_site/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temporäre Dateien
+*.tmp
+*.bak
+*~
+*.patch
